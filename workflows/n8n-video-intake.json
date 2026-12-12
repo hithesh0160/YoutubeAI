@@ -1,0 +1,105 @@
+{
+  "name": "Local YouTube Video Intake",
+  "id": "t9TFuT50bltORvQK",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Local AI YouTube Video Editor",
+        "formDescription": "Upload one video for local processing. Context is optional; if omitted, later analysis stages will inspect the video on their own.",
+        "formFields": {
+          "values": [
+            {
+              "fieldName": "video",
+              "fieldLabel": "Video file",
+              "fieldType": "file",
+              "requiredField": true,
+              "multipleFiles": false,
+              "acceptFileTypes": ".mp4, .mov, .mkv, .webm, .avi, .m4v, .mpeg, .mpg, .ts"
+            },
+            {
+              "fieldName": "context",
+              "fieldLabel": "Context (optional)",
+              "fieldType": "textarea",
+              "requiredField": false,
+              "placeholder": "Describe the subject, people, tone, or moments to prioritize. Leave blank for independent analysis."
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "path": "local-youtube-video-intake",
+          "buttonLabel": "Upload and process"
+        }
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.4,
+      "position": [
+        420,
+        300
+      ],
+      "id": "7c21d1a9-7da0-49b7-a6c6-0e8ef234b9c1",
+      "name": "Upload-Video"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8765/api/intake",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filename",
+              "value": "={{ $binary.video.fileName || 'upload.mp4' }}"
+            },
+            {
+              "name": "context",
+              "value": "={{ $json.context || '' }}"
+            }
+          ]
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "video",
+        "options": {
+          "timeout": 3600000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        300
+      ],
+      "id": "d23cf482-6e9c-43e4-8c58-4d491810ed9c",
+      "name": "Stream to Local Processor",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "l7mauBHILr92xivG",
+          "name": "Local Video Intake Header"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Upload-Video": {
+      "main": [
+        [
+          {
+            "node": "Stream to Local Processor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "versionId": "5a79b75f-3702-4a24-89c8-91ab758d9d51",
+  "tags": []
+}

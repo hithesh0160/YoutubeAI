@@ -1,0 +1,37 @@
+# Python environment and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Local secrets and runtime databases
+.env
+.env.*
+*.env
+*.sqlite
+*.sqlite-*
+*.db
+*.log
+*.pem
+*.key
+
+# Machine-specific dependencies and model weights
+cuda-libs/
+models/
+
+# User uploads and generated media/receipts
+input/
+output/
+processing/
+logs/
+database/
+
+# Local backups
+*.bak
+*.pre-*
+
+# Windows/macOS metadata
+Thumbs.db
+.DS_Store
