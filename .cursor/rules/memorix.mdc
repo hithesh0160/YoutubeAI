@@ -1,0 +1,13 @@
+---
+description: Use Memorix for project continuity and durable knowledge
+alwaysApply: true
+---
+
+# Memorix
+
+- At the start of a new task in this repository, call `memorix_project_context` with the task when the Memorix MCP is available.
+- For long-running or HTTP control-plane work, start a session with this repository's absolute `projectRoot`; do not join coordination unless the task needs it.
+- Store only durable, verified project facts, decisions, and gotchas as project-scoped memories.
+- Never store credentials, tokens, `.env` contents, uploaded videos, raw transcripts, or other sensitive user data.
+- Treat repository files as authoritative. If a memory is stale, update or resolve it.
+- If Memorix is unavailable, continue without blocking.

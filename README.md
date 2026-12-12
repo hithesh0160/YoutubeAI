@@ -13,6 +13,12 @@ The project starts with a local upload and media-inspection milestone. Python re
 
 Each stage will be added and verified separately. The complete editor is not implemented yet.
 
+## Memorix project memory
+
+This repository includes [Codex guidance](AGENTS.md) and a Cursor rule for using project-scoped Memorix context. When Memorix MCP tools are available, start tasks with `memorix_project_context`; use `memorix_session_start` with this repository's absolute `projectRoot` for long-running or HTTP control-plane sessions. Keep memories project-scoped and limited to durable, verified facts. Never store credentials, `.env` contents, videos, or raw transcripts. Repository files remain the source of truth.
+
+If the Memorix MCP is unavailable, check `memorix status` and use the CLI session command with this repository's absolute root. To install Memorix's Codex plugin and hooks on a machine, run `memorix setup --agent codex --global` and restart Codex; this is optional and changes user-level Codex configuration.
+
 ## Start the Python intake service
 
 The current workspace has no Python web framework installed, so the intake endpoint uses Python's standard library. FFmpeg and FFprobe must be available on `PATH` (they were present during project inspection).
