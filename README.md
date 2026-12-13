@@ -8,7 +8,7 @@ The project starts with a local upload and media-inspection milestone. Python re
 2. **Transcription (local command available):** run Faster-Whisper locally, persist word and segment timestamps plus subtitle files, then exit the process to free GPU memory before loading vision models.
 3. **Scene understanding:** detect scene boundaries, sample frames, and run a quantized local vision-language model in short batches that fit the 8 GB GPU.
 4. **Highlight selection:** send compact transcript and scene summaries to local Ollama, validate its clip ranges against media duration, then rank and merge candidates.
-5. **Editing and metadata:** render landscape clips and vertical Shorts with FFmpeg, produce subtitles and YouTube title/description/tags, and verify codecs, duration, dimensions, and decodability.
+5. **Editing and metadata (renderer integrated):** render a vertical Short from a validated edit plan through the pinned local ffmpeg-skill renderer; per-clip exports and YouTube title/description/tags remain future work.
 6. **YouTube upload:** add an explicit opt-in Unlisted upload stage after local review and validation.
 
 Each stage will be added and verified separately. The complete editor is not implemented yet.
@@ -61,6 +61,7 @@ The local service default maximum is 100 GiB. The effective upload cap is the lo
 - Uploaded source videos: `input/`
 - Per-job context and state: `processing/<job-id>/`
 - Compact media receipt and preview frame: `output/metadata/`
+- Rendered vertical Shorts: `output/shorts/`
 - Health check: `http://127.0.0.1:8765/healthz`
 
 At intake, the receipt marks transcription, scene analysis, clip selection, and rendering as pending. The n8n intake workflow currently stops after metadata and preview generation; run the local command below to start transcription.
@@ -70,9 +71,45 @@ At intake, the receipt marks transcription, scene analysis, clip selection, and 
 Run the job-based command from PowerShell after an upload. It decodes audio with local FFmpeg, registers this project's `cuda-libs/` directory for this process on Windows, then uses the cached `small` Faster-Whisper model, CUDA FP16, local-only model loading, automatic language detection, and word timestamps by default. Set `YTAI_CUDA_LIB_DIR` only if the CUDA DLLs are stored elsewhere:
 
 ```powershell
-& .\.venv\Scripts\python.exe .\scripts\transcribe_video.py --job-id 20261212T140129Z_2645a06a
+& .\.venv\Scripts\python.exe .\scripts\transcribe_video.py --job-id <job-id>
 ```
 
 The model must already be in the Hugging Face cache or supplied as a local model directory; this command does not download weights. It writes `transcript.json`, `subtitles.srt`, and `subtitles.vtt` under `processing/<job-id>/`, then updates both job receipts to mark transcription complete. The transcript remains local. Add `--language en` to set a known language, `--model medium` to choose another cached model, or `--overwrite` to regenerate existing transcript outputs. The Python process exits after the stage, releasing the model's GPU memory.
 
-This command is the first processing stage; scene analysis, clip selection, and rendering remain pending and are not triggered automatically yet.
+Transcription is available as the first processing stage. Scene analysis and AI clip selection remain pending; the render wrapper can use a reviewed edit plan in the meantime.
+
+## Render a Shorts edit plan
+
+The renderer is pinned as the `vendor/ffmpeg-skill` Git submodule at version `4.40.16` (commit `041d3f3a8ef97c76a248ea68db72eff2271f3cf9`). Initialize it when cloning this repository:
+
+```powershell
+git submodule update --init --recursive
+```
+
+The Python wrapper calls the submodule's local `scripts/render.py`; it does not use its MCP server or download an npm package at runtime. ffmpeg-skill is MIT licensed; its license is in the submodule. FFmpeg and FFprobe must be available locally. This project has been verified with FFmpeg 9.1, including its H.264 encoder and subtitle filter.
+
+Create `processing/<job-id>/edit_plan.json` after reviewing the candidate moments. Times are source-video seconds. Multiple ranges are joined in the listed order into one Short:
+
+```json
+{
+  "clips": [
+    {"start": 42.5, "end": 58.2},
+    {"start": 103.0, "end": 116.4}
+  ],
+  "captions": true,
+  "fit": "blur",
+  "width": 1080,
+  "fps": 30
+}
+```
+
+`fit` can be `blur` (keeps the full picture over a blurred background), `crop`, or `pad`. Captions use this job's transcript and are shifted to follow the selected ranges. Run a dry render plan first, then render:
+
+```powershell
+& .\.venv\Scripts\python.exe .\scripts\render_video.py --job-id <job-id> --dry-run --fast
+& .\.venv\Scripts\python.exe .\scripts\render_video.py --job-id <job-id>
+```
+
+The default plan path is `processing/<job-id>/edit_plan.json`; pass `--plan <path>` to use another project-local plan. The output is `output/shorts/<job-id>_short.mp4`. The wrapper checks the renderer result, probes the MP4, confirms vertical dimensions, H.264, duration and audio, and decodes the finished file before updating the job receipt. It refuses an existing output unless `--overwrite` is passed.
+
+This is the render backend integration. The current n8n workflow still stops at intake, and scene analysis plus AI highlight selection do not create edit plans yet; the smoke render used a manually chosen 15-second range.
