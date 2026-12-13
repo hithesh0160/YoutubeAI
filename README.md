@@ -6,12 +6,12 @@ The project starts with a local upload and media-inspection milestone. Python re
 
 1. **Intake and local receipt (complete):** n8n form, streaming Python endpoint, upload validation, context storage, FFprobe metadata, and a preview frame.
 2. **Transcription (local command available):** run Faster-Whisper locally, persist word and segment timestamps plus subtitle files, then exit the process to free GPU memory before loading vision models.
-3. **Scene understanding:** detect scene boundaries, sample frames, and run a quantized local vision-language model in short batches that fit the 8 GB GPU.
-4. **Highlight selection:** send compact transcript and scene summaries to local Ollama, validate its clip ranges against media duration, then rank and merge candidates.
-5. **Editing and metadata (renderer integrated):** render a vertical Short from a validated edit plan through the pinned local ffmpeg-skill renderer; per-clip exports and YouTube title/description/tags remain future work.
+3. **Scene understanding (implemented):** detect scene boundaries, sample at most 24 downscaled frames in one FFmpeg pass, and describe them with the local Qwen3-VL 4B model.
+4. **Highlight selection (implemented):** combine timestamped transcript segments, scene descriptions, and optional local context with the local Qwen3 8B model; snap ranges to nearby word timestamps and validate clip limits.
+5. **Editing and metadata (implemented):** render a vertical Short from the generated plan through the pinned local ffmpeg-skill renderer, validate the MP4, and save local title, description, and tags.
 6. **YouTube upload:** add an explicit opt-in Unlisted upload stage after local review and validation.
 
-Each stage will be added and verified separately. The complete editor is not implemented yet.
+AI stages run sequentially with one Ollama model loaded at a time to fit the 8 GB GPU. n8n still handles intake only; start transcription and the local AI pipeline from PowerShell after an upload. The complete editor, including YouTube upload, is not implemented yet.
 
 ## Memorix project memory
 
@@ -60,11 +60,14 @@ The local service default maximum is 100 GiB. The effective upload cap is the lo
 
 - Uploaded source videos: `input/`
 - Per-job context and state: `processing/<job-id>/`
+- Sampled frames: `processing/<job-id>/frames/`
+- Scene descriptions and selected moments: `processing/<job-id>/scenes.json` and `highlights.json`
+- Renderer-ready plan and publishing text: `processing/<job-id>/edit_plan.json` and `publish_metadata.json`
 - Compact media receipt and preview frame: `output/metadata/`
 - Rendered vertical Shorts: `output/shorts/`
 - Health check: `http://127.0.0.1:8765/healthz`
 
-At intake, the receipt marks transcription, scene analysis, clip selection, and rendering as pending. The n8n intake workflow currently stops after metadata and preview generation; run the local command below to start transcription.
+At intake, the receipt marks transcription, scene analysis, clip selection, and rendering as pending. The n8n intake workflow currently stops after metadata and preview generation; run the local command below to start transcription before the AI pipeline.
 
 ## Transcribe an ingested job
 
@@ -76,7 +79,27 @@ Run the job-based command from PowerShell after an upload. It decodes audio with
 
 The model must already be in the Hugging Face cache or supplied as a local model directory; this command does not download weights. It writes `transcript.json`, `subtitles.srt`, and `subtitles.vtt` under `processing/<job-id>/`, then updates both job receipts to mark transcription complete. The transcript remains local. Add `--language en` to set a known language, `--model medium` to choose another cached model, or `--overwrite` to regenerate existing transcript outputs. The Python process exits after the stage, releasing the model's GPU memory.
 
-Transcription is available as the first processing stage. Scene analysis and AI clip selection remain pending; the render wrapper can use a reviewed edit plan in the meantime.
+The Python process exits after transcription, releasing the model's GPU memory before scene analysis.
+
+## Generate highlights and render a Short
+
+The one-time vision model download is:
+
+```powershell
+ollama pull qwen3-vl:4b-instruct
+```
+
+The local `qwen3-nothink:latest` text model must also be available. The pipeline uses Ollama through `127.0.0.1:11435`, starts a loopback-only Ollama server when needed, allows one loaded model at a time, and unloads models between vision and text work. It does not send video, context, frames, or transcripts to external AI APIs. You can set `YTAI_OLLAMA_BASE_URL` to another loopback Ollama address.
+
+After transcribing an ingested job, run:
+
+```powershell
+& .\.venv\Scripts\python.exe .\scripts\process_job.py --job-id <job-id>
+```
+
+This detects likely scene cuts, analyzes a bounded set of local frames, selects transcript-grounded moments, writes `scenes.json`, `highlights.json`, `edit_plan.json`, and `publish_metadata.json`, then renders and validates `output/shorts/<job-id>_auto_short.mp4`. `publish_metadata.json` is local text only; no upload is performed. Use `--plan-only` to stop after generating a plan, or `--overwrite` to rerun the stages and replace the automatic output. Without context, both models analyze the source independently. With context, the local context file is provided as background.
+
+You can run individual stages with `scripts/analyze_scenes.py` or `scripts/select_highlights.py` if Ollama is already listening at the configured loopback URL. `process_job.py` manages the loopback server automatically. The selection step requires a transcript and completed scene analysis.
 
 ## Render a Shorts edit plan
 
@@ -112,4 +135,4 @@ Create `processing/<job-id>/edit_plan.json` after reviewing the candidate moment
 
 The default plan path is `processing/<job-id>/edit_plan.json`; pass `--plan <path>` to use another project-local plan. The output is `output/shorts/<job-id>_short.mp4`. The wrapper checks the renderer result, probes the MP4, confirms vertical dimensions, H.264, duration and audio, and decodes the finished file before updating the job receipt. It refuses an existing output unless `--overwrite` is passed.
 
-This is the render backend integration. The current n8n workflow still stops at intake, and scene analysis plus AI highlight selection do not create edit plans yet; the smoke render used a manually chosen 15-second range.
+The direct render command remains available for reviewed plans. The automatic pipeline writes to a separate `_auto_short.mp4` file so an earlier manual render is preserved. The current n8n workflow still stops at intake.
