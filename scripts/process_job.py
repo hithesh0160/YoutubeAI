@@ -1,4 +1,4 @@
-"""Run scene analysis, highlight selection, and optional rendering sequentially."""
+"""Run local transcription, scene analysis, highlight selection, and rendering sequentially."""
 
 from __future__ import annotations
 
@@ -102,8 +102,10 @@ def stop_local_server(server: subprocess.Popen[Any] | None) -> None:
         server.wait(timeout=5)
 
 
-def run_stage(python: str, script: str, job_id: str, model: str | None, base_url: str, overwrite: bool) -> None:
-    command = [python, str(SCRIPTS_DIR / script), "--job-id", job_id, "--ollama-url", base_url]
+def run_stage(python: str, script: str, job_id: str, model: str | None, base_url: str | None, overwrite: bool) -> None:
+    command = [python, str(SCRIPTS_DIR / script), "--job-id", job_id]
+    if base_url:
+        command.extend(["--ollama-url", base_url])
     if model:
         command.extend(["--model", model])
     if overwrite:
@@ -114,7 +116,7 @@ def run_stage(python: str, script: str, job_id: str, model: str | None, base_url
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Analyze a local intake job, select a Shorts edit plan, and render it")
+    parser = argparse.ArgumentParser(description="Transcribe, analyze, select highlights, and render a local intake job")
     parser.add_argument("--job-id", required=True)
     parser.add_argument("--vision-model", default=os.environ.get("YTAI_VISION_MODEL", "qwen3-vl:4b-instruct"))
     parser.add_argument("--text-model", default=os.environ.get("YTAI_TEXT_MODEL", "qwen3-nothink:latest"))
@@ -124,6 +126,19 @@ def main() -> int:
     args = parser.parse_args()
     server: subprocess.Popen[Any] | None = None
     try:
+        receipt_path, work_dir, _source, receipt = load_job(args.job_id)
+        transcript_relative = receipt.get("transcript_path")
+        transcript_path = (PROJECT_ROOT / str(transcript_relative)).resolve() if transcript_relative else None
+        transcript_valid = (
+            transcript_path is not None
+            and transcript_path.is_relative_to(PROJECT_ROOT.resolve())
+            and transcript_path.is_file()
+        )
+        if "transcription" not in set(receipt.get("completed_stages", [])) or not transcript_valid or args.overwrite:
+            print("Starting local transcription…", flush=True)
+            run_stage(sys.executable, "transcribe_video.py", args.job_id, None, None, args.overwrite)
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        # Revalidate the receipt path and transcript before starting Ollama or loading vision weights.
         receipt_path, work_dir, _source, receipt = load_job(args.job_id, require_transcript=True)
         base_url = normalize_base_url(args.ollama_url)
         server, client = start_local_server(base_url)

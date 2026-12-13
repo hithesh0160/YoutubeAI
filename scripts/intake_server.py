@@ -8,8 +8,11 @@ import hmac
 import json
 import logging
 import os
+import queue
 import re
 import shutil
+import subprocess
+import sys
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -31,6 +34,10 @@ MAX_CONTEXT_CHARS = 12_000
 CHUNK_SIZE = 1024 * 1024
 UPLOAD_SLOT = threading.BoundedSemaphore(1)
 LOGGER = logging.getLogger("youtubeai.intake")
+JOB_ID_PATTERN = re.compile(r"^[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}$")
+PIPELINE_QUEUE: queue.Queue[tuple[str, bool]] = queue.Queue()
+PIPELINE_LOCK = threading.Lock()
+PIPELINE_STATES: dict[str, str] = {}
 
 
 def utc_timestamp() -> str:
@@ -74,6 +81,156 @@ def write_json_atomic(path: Path, value: dict[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def job_receipt_path(job_id: str) -> Path:
+    if not JOB_ID_PATTERN.fullmatch(job_id):
+        raise ValueError("Invalid job ID")
+    work_dir = (PROCESSING_DIR / job_id).resolve()
+    if not work_dir.is_relative_to(PROCESSING_DIR.resolve()):
+        raise ValueError("Invalid job ID")
+    receipt_path = work_dir / "job.json"
+    if not receipt_path.is_file():
+        raise FileNotFoundError("Job receipt not found")
+    return receipt_path
+
+
+def read_job_receipt(job_id: str) -> tuple[Path, dict[str, Any]]:
+    receipt_path = job_receipt_path(job_id)
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if not isinstance(receipt, dict) or receipt.get("job_id") != job_id:
+        raise ValueError("Job receipt does not match its job ID")
+    return receipt_path, receipt
+
+
+def save_job_receipt(receipt_path: Path, receipt: dict[str, Any]) -> None:
+    job_id = receipt_path.parent.name
+    if not JOB_ID_PATTERN.fullmatch(job_id) or receipt.get("job_id") != job_id:
+        raise ValueError("Job receipt does not match its job directory")
+    write_json_atomic(receipt_path, receipt)
+    metadata_path = METADATA_DIR / f"{job_id}.json"
+    if metadata_path.is_file():
+        write_json_atomic(metadata_path, receipt)
+
+
+def public_job_status(receipt: dict[str, Any]) -> dict[str, Any]:
+    fields = (
+        "job_id", "status", "pipeline_status", "created_at", "pipeline_queued_at", "pipeline_started_at",
+        "pipeline_finished_at", "completed_stages", "pending_stages", "media",
+        "preview_path", "scene_analysis_path", "edit_plan_path", "render_path",
+        "pipeline_log_path", "pipeline_error",
+    )
+    return {key: receipt[key] for key in fields if key in receipt}
+
+
+def recover_interrupted_jobs() -> None:
+    """Mark work interrupted by a server restart so it can be explicitly retried."""
+    for receipt_path in PROCESSING_DIR.glob("*/job.json"):
+        try:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            if receipt.get("status") not in {"queued", "processing"}:
+                continue
+            receipt.update({
+                "status": "failed",
+                "pipeline_status": "failed",
+                "pipeline_error": "The local service restarted before this job finished. Requeue it with POST /api/process.",
+                "pipeline_finished_at": utc_timestamp(),
+            })
+            save_job_receipt(receipt_path, receipt)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            LOGGER.warning("Could not recover interrupted job receipt %s: %s", receipt_path.name, exc)
+
+
+def enqueue_pipeline(job_id: str, overwrite: bool = False) -> tuple[dict[str, Any], bool]:
+    """Queue one sequential local pipeline run and return its current receipt."""
+    with PIPELINE_LOCK:
+        receipt_path, receipt = read_job_receipt(job_id)
+        if receipt.get("status") == "rendered" and receipt.get("render_path"):
+            rendered_path = (PROJECT_ROOT / receipt["render_path"]).resolve()
+            if rendered_path.is_relative_to(PROJECT_ROOT.resolve()) and rendered_path.is_file():
+                return receipt, False
+
+        if job_id in PIPELINE_STATES:
+            return receipt, False
+
+        receipt.update({
+            "status": "queued",
+            "pipeline_status": "queued",
+            "pipeline_queued_at": utc_timestamp(),
+            "pipeline_started_at": None,
+            "pipeline_finished_at": None,
+            "pipeline_error": None,
+            "pipeline_log_path": f"processing/{job_id}/pipeline.log",
+        })
+        save_job_receipt(receipt_path, receipt)
+        PIPELINE_STATES[job_id] = "queued"
+        PIPELINE_QUEUE.put((job_id, overwrite))
+        return receipt, True
+
+
+def run_pipeline_worker() -> None:
+    """Run full editing jobs one at a time to limit GPU memory use."""
+    while True:
+        job_id, overwrite = PIPELINE_QUEUE.get()
+        try:
+            with PIPELINE_LOCK:
+                PIPELINE_STATES[job_id] = "processing"
+                receipt_path, receipt = read_job_receipt(job_id)
+                receipt.update({"status": "processing", "pipeline_status": "processing", "pipeline_started_at": utc_timestamp()})
+                save_job_receipt(receipt_path, receipt)
+
+            log_path = PROCESSING_DIR / job_id / "pipeline.log"
+            command = [sys.executable, str(PROJECT_ROOT / "scripts" / "process_job.py"), "--job-id", job_id]
+            if overwrite:
+                command.append("--overwrite")
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            LOGGER.info("Starting local AI pipeline for %s", job_id)
+            with log_path.open("ab") as log_handle:
+                log_handle.write(f"\n[{utc_timestamp()}] Starting local AI pipeline\n".encode("utf-8"))
+                log_handle.flush()
+                result = subprocess.run(command, cwd=PROJECT_ROOT, stdout=log_handle, stderr=subprocess.STDOUT, check=False)
+
+            with PIPELINE_LOCK:
+                receipt_path, receipt = read_job_receipt(job_id)
+                receipt["pipeline_finished_at"] = utc_timestamp()
+                if result.returncode != 0 or receipt.get("status") != "rendered" or "rendering" not in receipt.get("completed_stages", []):
+                    receipt.update({
+                        "status": "failed",
+                        "pipeline_status": "failed",
+                        "pipeline_error": "A local processing stage failed or did not produce a validated render. See pipeline.log for details.",
+                        "pipeline_exit_code": result.returncode,
+                    })
+                    LOGGER.error("Local AI pipeline failed or ended without a validated render for %s (exit %s)", job_id, result.returncode)
+                else:
+                    receipt["pipeline_status"] = "complete"
+                    receipt.pop("pipeline_error", None)
+                    receipt.pop("pipeline_exit_code", None)
+                    LOGGER.info("Local AI pipeline finished for %s with status %s", job_id, receipt.get("status"))
+                save_job_receipt(receipt_path, receipt)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            LOGGER.exception("Local AI pipeline could not run for %s", job_id)
+            try:
+                with PIPELINE_LOCK:
+                    receipt_path, receipt = read_job_receipt(job_id)
+                    receipt.update({
+                        "status": "failed",
+                        "pipeline_status": "failed",
+                        "pipeline_finished_at": utc_timestamp(),
+                        "pipeline_error": "The local processing worker could not complete this job. See the service log.",
+                    })
+                    save_job_receipt(receipt_path, receipt)
+            except (OSError, ValueError, json.JSONDecodeError):
+                LOGGER.error("Could not save failure state for %s: %s", job_id, exc)
+        finally:
+            with PIPELINE_LOCK:
+                PIPELINE_STATES.pop(job_id, None)
+            PIPELINE_QUEUE.task_done()
+
+
+def start_pipeline_worker() -> None:
+    recover_interrupted_jobs()
+    worker = threading.Thread(target=run_pipeline_worker, name="youtubeai-pipeline", daemon=True)
+    worker.start()
+
+
 def process_upload(video_path: Path, original_filename: str, context: str, size_bytes: int, sha256: str) -> dict[str, Any]:
     job_id = video_path.stem.split("__", 1)[0]
     work_dir = PROCESSING_DIR / job_id
@@ -94,6 +251,7 @@ def process_upload(video_path: Path, original_filename: str, context: str, size_
     receipt: dict[str, Any] = {
         "job_id": job_id,
         "status": "ingested",
+        "pipeline_status": "not_queued",
         "created_at": utc_timestamp(),
         "original_filename": original_filename,
         "input_path": str(video_path.relative_to(PROJECT_ROOT)).replace("\\", "/"),
@@ -161,15 +319,79 @@ class IntakeHandler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self) -> None:
-        if urlsplit(self.path).path == "/healthz":
+        path = urlsplit(self.path).path
+        if path == "/healthz":
             self._send_json(200, {"status": "ok", "service": "youtubeai-intake"})
+            return
+        if path.startswith("/api/jobs/"):
+            if not self._authorized():
+                self._send_json(401, {"error": "Invalid or missing X-Intake-Token"})
+                return
+            job_id = path.removeprefix("/api/jobs/")
+            try:
+                _receipt_path, receipt = read_job_receipt(job_id)
+            except ValueError:
+                self._send_json(400, {"error": "Invalid job ID"})
+                return
+            except FileNotFoundError:
+                self._send_json(404, {"error": "Job not found"})
+                return
+            except (OSError, json.JSONDecodeError):
+                self._send_json(500, {"error": "Job receipt could not be read"})
+                return
+            self._send_json(200, public_job_status(receipt))
             return
         self._send_json(404, {"error": "Route not found"})
 
     def do_POST(self) -> None:
-        if urlsplit(self.path).path != "/api/intake":
+        path = urlsplit(self.path).path
+        if path == "/api/process":
+            self._handle_process()
+            return
+        if path != "/api/intake":
             self._send_json(404, {"error": "Route not found"})
             return
+        self._handle_intake()
+
+    def _handle_process(self) -> None:
+        if not self._authorized():
+            self._send_json(401, {"error": "Invalid or missing X-Intake-Token"})
+            return
+        if self.headers.get_content_type().lower() != "application/json":
+            self._send_json(415, {"error": "Content-Type must be application/json"})
+            return
+        try:
+            content_length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self._send_json(411, {"error": "A valid Content-Length header is required"})
+            return
+        if content_length <= 0 or content_length > 4096:
+            self._send_json(413 if content_length > 4096 else 400, {"error": "The JSON request must be between 1 and 4096 bytes"})
+            return
+        try:
+            payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("JSON body must be an object")
+            job_id = str(payload.get("job_id", ""))
+            overwrite = payload.get("overwrite", False)
+            if not isinstance(overwrite, bool):
+                raise ValueError("overwrite must be true or false")
+            receipt, queued = enqueue_pipeline(job_id, overwrite)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            self._send_json(400, {"error": str(exc) or "Invalid JSON request"})
+            return
+        except FileNotFoundError:
+            self._send_json(404, {"error": "Job not found"})
+            return
+        except OSError:
+            self._send_json(500, {"error": "Job could not be queued"})
+            return
+        response = public_job_status(receipt)
+        response["queued_now"] = queued
+        status = 202 if receipt.get("status") in {"queued", "processing"} else 200
+        self._send_json(status, response)
+
+    def _handle_intake(self) -> None:
         if not self._authorized():
             self._send_json(401, {"error": "Invalid or missing X-Intake-Token"})
             return
@@ -256,6 +478,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     for folder in (INPUT_DIR, PROCESSING_DIR, METADATA_DIR):
         folder.mkdir(parents=True, exist_ok=True)
+    start_pipeline_worker()
     server = IntakeServer((args.host, args.port), IntakeHandler, token, int(args.max_upload_gib * (1024**3)))
     LOGGER.info("Local video intake listening on %s:%s", args.host, args.port)
     LOGGER.info("Files are stored under %s", INPUT_DIR)

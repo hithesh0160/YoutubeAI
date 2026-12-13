@@ -1,6 +1,11 @@
 {
-  "name": "Local YouTube Video Intake",
+  "updatedAt": "2026-12-13T13:26:08.753Z",
+  "createdAt": "2026-12-12T13:28:01.868Z",
   "id": "t9TFuT50bltORvQK",
+  "name": "Local YouTube Video Intake",
+  "description": null,
+  "active": true,
+  "isArchived": false,
   "nodes": [
     {
       "parameters": {
@@ -12,38 +17,40 @@
               "fieldName": "video",
               "fieldLabel": "Video file",
               "fieldType": "file",
-              "requiredField": true,
               "multipleFiles": false,
-              "acceptFileTypes": ".mp4, .mov, .mkv, .webm, .avi, .m4v, .mpeg, .mpg, .ts"
+              "acceptFileTypes": ".mp4, .mov, .mkv, .webm, .avi, .m4v, .mpeg, .mpg, .ts",
+              "requiredField": true
             },
             {
               "fieldName": "context",
               "fieldLabel": "Context (optional)",
               "fieldType": "textarea",
-              "requiredField": false,
               "placeholder": "Describe the subject, people, tone, or moments to prioritize. Leave blank for independent analysis."
             }
           ]
         },
         "responseMode": "lastNode",
         "options": {
-          "path": "local-youtube-video-intake",
-          "buttonLabel": "Upload and process"
+          "buttonLabel": "Upload and process",
+          "path": "local-youtube-video-intake"
         }
       },
       "type": "n8n-nodes-base.formTrigger",
       "typeVersion": 2.4,
       "position": [
-        420,
-        300
+        416,
+        304
       ],
       "id": "7c21d1a9-7da0-49b7-a6c6-0e8ef234b9c1",
-      "name": "Upload-Video"
+      "name": "Upload-Video",
+      "webhookId": "9149447d-cef0-4411-8326-7fc083a6487f"
     },
     {
       "parameters": {
         "method": "POST",
         "url": "http://host.docker.internal:8765/api/intake",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
@@ -57,8 +64,6 @@
             }
           ]
         },
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "contentType": "binaryData",
         "inputDataFieldName": "video",
@@ -69,11 +74,37 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        700,
-        300
+        704,
+        304
       ],
       "id": "d23cf482-6e9c-43e4-8c58-4d491810ed9c",
       "name": "Stream to Local Processor",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "l7mauBHILr92xivG",
+          "name": "Local Video Intake Header"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8765/api/process",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"job_id\": $json.job_id } }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        928,
+        304
+      ],
+      "id": "e2a81f86-f662-484a-8e2a-b795d7cedbc2",
+      "name": "Queue Local AI Processing",
       "credentials": {
         "httpHeaderAuth": {
           "id": "l7mauBHILr92xivG",
@@ -93,13 +124,35 @@
           }
         ]
       ]
+    },
+    "Stream to Local Processor": {
+      "main": [
+        [
+          {
+            "node": "Queue Local AI Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
-  "active": true,
   "settings": {
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "binaryMode": "separate"
   },
+  "staticData": null,
+  "meta": null,
+  "nodeGroups": [],
   "pinData": {},
-  "versionId": "5a79b75f-3702-4a24-89c8-91ab758d9d51",
-  "tags": []
+  "versionId": "02479b8e-7795-4912-bd9b-c66972d208cb",
+  "activeVersionId": "02479b8e-7795-4912-bd9b-c66972d208cb",
+  "versionCounter": 11,
+  "triggerCount": 1,
+  "sourceWorkflowId": null,
+  "tags": [],
+  "versionMetadata": {
+    "name": "Version 02479b8e",
+    "description": "Queue local transcription, scene analysis, highlight selection, and Shorts rendering after upload."
+  }
 }
