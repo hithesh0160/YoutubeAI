@@ -4,8 +4,8 @@ The project starts with a local upload and media-inspection milestone. Python re
 
 ## Implementation plan
 
-1. **Intake and local receipt (this milestone):** n8n form, streaming Python endpoint, upload validation, context storage, FFprobe metadata, and a preview frame.
-2. **Transcription:** run Faster-Whisper locally, persist word or segment timestamps and subtitle files, unload it before loading vision models.
+1. **Intake and local receipt (complete):** n8n form, streaming Python endpoint, upload validation, context storage, FFprobe metadata, and a preview frame.
+2. **Transcription (local command available):** run Faster-Whisper locally, persist word and segment timestamps plus subtitle files, then exit the process to free GPU memory before loading vision models.
 3. **Scene understanding:** detect scene boundaries, sample frames, and run a quantized local vision-language model in short batches that fit the 8 GB GPU.
 4. **Highlight selection:** send compact transcript and scene summaries to local Ollama, validate its clip ranges against media duration, then rank and merge candidates.
 5. **Editing and metadata:** render landscape clips and vertical Shorts with FFmpeg, produce subtitles and YouTube title/description/tags, and verify codecs, duration, dimensions, and decodability.
@@ -63,4 +63,16 @@ The local service default maximum is 100 GiB. The effective upload cap is the lo
 - Compact media receipt and preview frame: `output/metadata/`
 - Health check: `http://127.0.0.1:8765/healthz`
 
-The receipt marks transcription, scene analysis, clip selection, and rendering as pending. No transcribe or editing stage runs in this first milestone.
+At intake, the receipt marks transcription, scene analysis, clip selection, and rendering as pending. The n8n intake workflow currently stops after metadata and preview generation; run the local command below to start transcription.
+
+## Transcribe an ingested job
+
+Run the job-based command from PowerShell after an upload. It decodes audio with local FFmpeg, registers this project's `cuda-libs/` directory for this process on Windows, then uses the cached `small` Faster-Whisper model, CUDA FP16, local-only model loading, automatic language detection, and word timestamps by default. Set `YTAI_CUDA_LIB_DIR` only if the CUDA DLLs are stored elsewhere:
+
+```powershell
+& .\.venv\Scripts\python.exe .\scripts\transcribe_video.py --job-id 20261212T140129Z_2645a06a
+```
+
+The model must already be in the Hugging Face cache or supplied as a local model directory; this command does not download weights. It writes `transcript.json`, `subtitles.srt`, and `subtitles.vtt` under `processing/<job-id>/`, then updates both job receipts to mark transcription complete. The transcript remains local. Add `--language en` to set a known language, `--model medium` to choose another cached model, or `--overwrite` to regenerate existing transcript outputs. The Python process exits after the stage, releasing the model's GPU memory.
+
+This command is the first processing stage; scene analysis, clip selection, and rendering remain pending and are not triggered automatically yet.
