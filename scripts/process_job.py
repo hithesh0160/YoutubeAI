@@ -184,7 +184,10 @@ def main() -> int:
             "pending_stages": final_receipt.get("pending_stages", []),
             "scene_analysis_path": final_receipt.get("scene_analysis_path"),
             "edit_plan_path": final_receipt.get("edit_plan_path"),
+            "publish_metadata_path": final_receipt.get("publish_metadata_path"),
+            "quality": final_receipt.get("quality"),
             "render_path": final_receipt.get("render_path"),
+            "contact_sheet_path": final_receipt.get("contact_sheet_path"),
         }, indent=2))
         return 0
     except (AIJobError, OllamaError, PipelineError, OSError, json.JSONDecodeError) as exc:

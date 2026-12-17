@@ -23,6 +23,7 @@ METADATA_DIR = PROJECT_ROOT / "output" / "metadata"
 SHORTS_DIR = PROJECT_ROOT / "output" / "shorts"
 SKILL_ROOT = PROJECT_ROOT / "vendor" / "ffmpeg-skill"
 RENDER_SCRIPT = SKILL_ROOT / "scripts" / "render.py"
+LOOK_SCRIPT = SKILL_ROOT / "scripts" / "look.py"
 JOB_ID_PATTERN = re.compile(r"^[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}$")
 MAX_CLIPS_PER_RENDER = 20
 PINNED_SKILL_VERSION = "4.40.16"
@@ -219,6 +220,47 @@ def decode_check(output_path: Path, duration: float) -> None:
         raise RenderJobError(detail)
 
 
+def generate_contact_sheet(
+    output_path: Path,
+    sheet_path: Path,
+    environment: dict[str, str],
+    timeout: int = 120,
+) -> tuple[str | None, str | None]:
+    """Generate a 3x2 vertical Shorts contact sheet with safe-zone overlays via ffmpeg-skill look.py."""
+    if not LOOK_SCRIPT.is_file():
+        return None, "ffmpeg-skill look.py is missing from the submodule"
+    sheet_path.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        sys.executable,
+        str(LOOK_SCRIPT),
+        str(output_path),
+        "--tiles", "3x2",
+        "--width", "1080",
+        "--safe", "shorts",
+        "--json-brief",
+        "--overwrite",
+        "-o", str(sheet_path),
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            cwd=PROJECT_ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        sheet_path.unlink(missing_ok=True)
+        return None, f"Could not generate contact sheet: {exc}"
+    if result.returncode != 0 or not sheet_path.is_file() or sheet_path.stat().st_size == 0:
+        sheet_path.unlink(missing_ok=True)
+        detail = result.stderr.strip()[-500:] or result.stdout.strip()[-500:] or "look.py failed"
+        return None, detail
+    return str(sheet_path.relative_to(PROJECT_ROOT)).replace("\\", "/"), None
+
+
 def load_skill_version() -> str:
     package_path = SKILL_ROOT / "package.json"
     if not package_path.is_file():
@@ -405,6 +447,8 @@ def main() -> int:
         if media.get("audio_present") and not output_media.get("audio_present"):
             raise RenderJobError("The rendered output lost the source audio stream")
         decode_check(output_path, output_duration)
+        sheet_path = METADATA_DIR / f"{output_path.stem}_sheet.png"
+        contact_sheet_rel, contact_sheet_error = generate_contact_sheet(output_path, sheet_path, environment)
 
         completed = list(receipt.get("completed_stages", []))
         if "rendering" not in completed:
@@ -416,11 +460,13 @@ def main() -> int:
             "completed_stages": completed,
             "pending_stages": pending,
             "render_path": output_rel,
+            "contact_sheet_path": contact_sheet_rel,
             "render": {
                 "backend": "ffmpeg-skill",
                 "backend_version": skill_version,
                 "backend_revision": PINNED_SKILL_COMMIT,
                 "output_path": output_rel,
+                "contact_sheet_path": contact_sheet_rel,
                 "clip_count": len(clips),
                 "captions_burned": use_captions,
                 "duration_seconds": output_media["duration_seconds"],
@@ -432,6 +478,10 @@ def main() -> int:
                 "render_result_path": str(result_path.relative_to(PROJECT_ROOT)).replace("\\", "/"),
             },
         })
+        if contact_sheet_error:
+            receipt["contact_sheet_error"] = contact_sheet_error
+        else:
+            receipt.pop("contact_sheet_error", None)
         write_json_atomic(receipt_path, receipt)
         metadata_receipt = METADATA_DIR / f"{args.job_id}.json"
         if metadata_receipt.is_file():
@@ -441,6 +491,8 @@ def main() -> int:
             "job_id": args.job_id,
             "status": receipt["status"],
             "output_path": output_rel,
+            "contact_sheet_path": contact_sheet_rel,
+            "contact_sheet_error": contact_sheet_error,
             "duration_seconds": output_media["duration_seconds"],
             "width": output_media["width"],
             "height": output_media["height"],

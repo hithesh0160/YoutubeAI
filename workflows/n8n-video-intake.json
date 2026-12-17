@@ -111,6 +111,69 @@
           "name": "Local Video Intake Header"
         }
       }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/youtubeai-job-status",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"job_id\": $json.job_id } }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1168,
+        304
+      ],
+      "id": "b6b8d09f-45d2-4d34-9d88-7c71e67c94f1",
+      "name": "Notify Job Monitor",
+      "onError": "continueRegularOutput",
+      "notes": "Triggers Local YouTube Job Monitor & Telegram asynchronously; continues cleanly if the monitor workflow is not active yet."
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a7f2587f-b6d4-4658-9e0d-978f3cf7fd01",
+              "name": "job_id",
+              "value": "={{ $('Queue Local AI Processing').item.json.job_id }}",
+              "type": "string"
+            },
+            {
+              "id": "a7f2587f-b6d4-4658-9e0d-978f3cf7fd02",
+              "name": "status",
+              "value": "={{ $('Queue Local AI Processing').item.json.status }}",
+              "type": "string"
+            },
+            {
+              "id": "a7f2587f-b6d4-4658-9e0d-978f3cf7fd03",
+              "name": "pipeline_status",
+              "value": "={{ $('Queue Local AI Processing').item.json.pipeline_status }}",
+              "type": "string"
+            },
+            {
+              "id": "a7f2587f-b6d4-4658-9e0d-978f3cf7fd04",
+              "name": "pipeline_queued_at",
+              "value": "={{ $('Queue Local AI Processing').item.json.pipeline_queued_at || '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1408,
+        304
+      ],
+      "id": "d4e4f7a1-125a-43e9-b9b2-593d5d1a3210",
+      "name": "Job Queued Summary"
     }
   ],
   "connections": {
@@ -130,6 +193,28 @@
         [
           {
             "node": "Queue Local AI Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Local AI Processing": {
+      "main": [
+        [
+          {
+            "node": "Notify Job Monitor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Job Monitor": {
+      "main": [
+        [
+          {
+            "node": "Job Queued Summary",
             "type": "main",
             "index": 0
           }

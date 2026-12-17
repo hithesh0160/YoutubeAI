@@ -12,6 +12,7 @@ from typing import Any
 
 from ai_job import AIJobError, load_job, update_stage, write_json_atomic
 from local_ollama import OllamaClient, OllamaError
+from quality_checks import evaluate_short_quality
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -228,7 +229,7 @@ def prompt_for(context: str, transcript: str, scenes: str, duration: float) -> s
         f"{context_section}"
         "TRANSCRIPT (timestamped segments):\n" + transcript + "\n"
         "SAMPLED SCENE DESCRIPTIONS:\n" + scenes + "\n"
-        "Return one JSON object with exactly: title (short, no unsupported claims), description (2-3 sentences), "
+        "Return one JSON object with exactly: title (concise, concrete, <= 60 characters and ideally <= 40 characters, no vague hype words or unsupported claims), description (2-3 sentences), "
         "tags (array of 3-8 short strings), highlights (array of objects with start, end, category, score, reason). "
         "Allowed category values: interesting, funny, emotional, intense, engaging. Times must be JSON numbers in seconds."
     )
@@ -277,6 +278,7 @@ def main() -> int:
         description = str(raw.get("description", "" )).strip()[:1200]
         tags_raw = raw.get("tags", [])
         tags = [str(tag).strip().lstrip("#")[:40] for tag in tags_raw[:8] if str(tag).strip()] if isinstance(tags_raw, list) else []
+        quality = evaluate_short_quality(title, transcript, selected)
         highlights_result = {
             "job_id": args.job_id,
             "model": args.model,
@@ -286,6 +288,8 @@ def main() -> int:
             "title": title,
             "description": description,
             "tags": tags,
+            "title_lint": quality["full"]["title_lint"],
+            "hook_score": quality["full"]["hook_score"],
             "highlights": selected,
         }
         plan = {
@@ -301,6 +305,8 @@ def main() -> int:
             "description": description,
             "tags": tags,
             "visibility": "unlisted",
+            "title_lint": quality["full"]["title_lint"],
+            "hook_score": quality["full"]["hook_score"],
         }
         write_json_atomic(output_paths[0], highlights_result)
         write_json_atomic(output_paths[1], plan)
@@ -314,8 +320,9 @@ def main() -> int:
             highlights_path=relative_paths[0],
             edit_plan_path=relative_paths[1],
             publish_metadata_path=relative_paths[2],
+            quality=quality["summary"],
         )
-        print(json.dumps({"job_id": args.job_id, "highlights_path": relative_paths[0], "edit_plan_path": relative_paths[1], "publish_metadata_path": relative_paths[2], "selected_clips": len(selected), "total_seconds": highlights_result["total_selected_seconds"], "pending_stages": updated.get("pending_stages", [])}, indent=2))
+        print(json.dumps({"job_id": args.job_id, "highlights_path": relative_paths[0], "edit_plan_path": relative_paths[1], "publish_metadata_path": relative_paths[2], "selected_clips": len(selected), "total_seconds": highlights_result["total_selected_seconds"], "quality": quality["summary"], "pending_stages": updated.get("pending_stages", [])}, indent=2))
         return 0
     except (AIJobError, OllamaError, HighlightSelectionError, OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"Highlight selection failed: {exc}", file=sys.stderr)

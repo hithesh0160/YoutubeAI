@@ -111,14 +111,60 @@ def save_job_receipt(receipt_path: Path, receipt: dict[str, Any]) -> None:
         write_json_atomic(metadata_path, receipt)
 
 
+def resolve_contact_sheet_path(receipt: dict[str, Any]) -> Path | None:
+    raw_path = receipt.get("contact_sheet_path")
+    if not raw_path:
+        return None
+    candidate = Path(str(raw_path))
+    if not candidate.is_absolute():
+        candidate = PROJECT_ROOT / candidate
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(METADATA_DIR.resolve()) or resolved.suffix.lower() != ".png" or not resolved.is_file():
+        return None
+    return resolved
+
+
+def read_publish_summary(receipt: dict[str, Any]) -> dict[str, Any] | None:
+    raw_path = receipt.get("publish_metadata_path")
+    if not raw_path:
+        return None
+    candidate = Path(str(raw_path))
+    if not candidate.is_absolute():
+        candidate = PROJECT_ROOT / candidate
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(PROCESSING_DIR.resolve()) or not resolved.is_file():
+        return None
+    try:
+        payload = json.loads(resolved.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    tags_raw = payload.get("tags", [])
+    tags = [str(tag) for tag in tags_raw if isinstance(tag, str)] if isinstance(tags_raw, list) else []
+    return {
+        "title": str(payload.get("title", "")).strip(),
+        "description": str(payload.get("description", "")).strip(),
+        "tags": tags,
+        "visibility": str(payload.get("visibility", "unlisted")).strip(),
+    }
+
+
 def public_job_status(receipt: dict[str, Any]) -> dict[str, Any]:
     fields = (
         "job_id", "status", "pipeline_status", "created_at", "pipeline_queued_at", "pipeline_started_at",
         "pipeline_finished_at", "completed_stages", "pending_stages", "media",
-        "preview_path", "scene_analysis_path", "edit_plan_path", "render_path",
+        "preview_path", "scene_analysis_path", "edit_plan_path", "publish_metadata_path",
+        "quality", "render_path", "contact_sheet_path", "contact_sheet_error",
         "pipeline_log_path", "pipeline_error",
     )
-    return {key: receipt[key] for key in fields if key in receipt}
+    summary = {key: receipt[key] for key in fields if key in receipt}
+    if resolve_contact_sheet_path(receipt) is not None and "job_id" in receipt:
+        summary["contact_sheet_url"] = f"/api/jobs/{receipt['job_id']}/contact-sheet"
+    publish_summary = read_publish_summary(receipt)
+    if publish_summary is not None:
+        summary["publish_summary"] = publish_summary
+    return summary
 
 
 def recover_interrupted_jobs() -> None:
@@ -306,10 +352,9 @@ class IntakeHandler(BaseHTTPRequestHandler):
         self.end_headers()
         return True
 
-    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -317,6 +362,33 @@ class IntakeHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, "application/json; charset=utf-8", body)
+
+    def _handle_contact_sheet(self, job_id: str) -> None:
+        try:
+            _receipt_path, receipt = read_job_receipt(job_id)
+        except ValueError:
+            self._send_json(400, {"error": "Invalid job ID"})
+            return
+        except FileNotFoundError:
+            self._send_json(404, {"error": "Job not found"})
+            return
+        except (OSError, json.JSONDecodeError):
+            self._send_json(500, {"error": "Job receipt could not be read"})
+            return
+        sheet_path = resolve_contact_sheet_path(receipt)
+        if sheet_path is None:
+            self._send_json(404, {"error": "Contact sheet not found"})
+            return
+        try:
+            data = sheet_path.read_bytes()
+        except OSError:
+            self._send_json(500, {"error": "Contact sheet could not be read"})
+            return
+        self._send_bytes(200, "image/png", data)
 
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
@@ -327,7 +399,11 @@ class IntakeHandler(BaseHTTPRequestHandler):
             if not self._authorized():
                 self._send_json(401, {"error": "Invalid or missing X-Intake-Token"})
                 return
-            job_id = path.removeprefix("/api/jobs/")
+            tail = path.removeprefix("/api/jobs/")
+            if tail.endswith("/contact-sheet"):
+                self._handle_contact_sheet(tail.removesuffix("/contact-sheet"))
+                return
+            job_id = tail
             try:
                 _receipt_path, receipt = read_job_receipt(job_id)
             except ValueError:

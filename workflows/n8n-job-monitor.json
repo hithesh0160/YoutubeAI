@@ -1,0 +1,414 @@
+{
+  "name": "Local YouTube Job Monitor & Telegram",
+  "active": false,
+  "isArchived": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "youtubeai-job-status",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        304
+      ],
+      "id": "4c2d1f77-8a1b-4895-84de-7f951c960a01",
+      "name": "Job Queued Webhook",
+      "webhookId": "4b6d8a22-6e19-4c7e-9c9a-31f7f16d4c10"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "9f635655-43f1-46e4-91cd-2e8ef1f4a001",
+              "name": "job_id",
+              "value": "={{ $json.body?.job_id || $json.job_id }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        464,
+        304
+      ],
+      "id": "7f30e27c-3a4b-4c4e-92c0-1d484d896b02",
+      "name": "Normalize Job ID"
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "resumeAmount": 15,
+        "resumeUnit": "seconds"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        688,
+        304
+      ],
+      "id": "88f79370-0b55-4510-81c9-94f8f53db303",
+      "name": "Wait 15 Seconds",
+      "webhookId": "f32875b4-5c34-4a56-9a43-3ec45608fa11"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://host.docker.internal:8765/api/jobs/{{ $json.job_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        912,
+        304
+      ],
+      "id": "9f635655-43f1-46e4-91cd-2e8ef1f4a004",
+      "name": "Poll Job Status",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "l7mauBHILr92xivG",
+          "name": "Local Video Intake Header"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-complete",
+              "leftValue": "={{ $json.pipeline_status }}",
+              "rightValue": "complete",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "cond-failed",
+              "leftValue": "={{ $json.pipeline_status }}",
+              "rightValue": "failed",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "cond-timeout",
+              "leftValue": "={{ $runIndex }}",
+              "rightValue": 240,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1136,
+        304
+      ],
+      "id": "3be92074-f658-4fb0-b3d9-c018d0fb8b05",
+      "name": "Job Finished?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-succeeded",
+              "leftValue": "={{ $json.pipeline_status }}",
+              "rightValue": "complete",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1360,
+        208
+      ],
+      "id": "52c87114-6b20-41eb-9668-d1261ed3f206",
+      "name": "Render Succeeded?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-has-sheet",
+              "leftValue": "={{ $json.contact_sheet_url || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1584,
+        112
+      ],
+      "id": "6f7b1f02-c779-424c-bc76-a0744d6bc807",
+      "name": "Has Contact Sheet?"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://host.docker.internal:8765{{ $json.contact_sheet_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1808,
+        16
+      ],
+      "id": "8a1c640c-0035-42f5-942c-7e01f2d9b808",
+      "name": "Fetch Contact Sheet",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "l7mauBHILr92xivG",
+          "name": "Local Video Intake Header"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendPhoto",
+        "chatId": "",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "additionalFields": {
+          "caption": "={{ ('YoutubeAI Short Ready\nJob: ' + $('Poll Job Status').item.json.job_id + '\nTitle: ' + ($('Poll Job Status').item.json.publish_summary?.title || 'Untitled') + '\nTitle Score: ' + ($('Poll Job Status').item.json.quality?.title_score ?? 'n/a') + '/100 | Hook: ' + ($('Poll Job Status').item.json.quality?.hook_verdict ?? 'n/a') + ' (' + ($('Poll Job Status').item.json.quality?.hook_band || 'n/a') + ')\nFile: ' + ($('Poll Job Status').item.json.render_path || '') + '\n\n' + ($('Poll Job Status').item.json.publish_summary?.description || '')).slice(0, 1024) }}"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2032,
+        16
+      ],
+      "id": "1d3c9f8b-0f6d-4d61-b0fc-8f74267e4d09",
+      "name": "Send Telegram Contact Sheet",
+      "notes": "Select your Telegram Bot credential and enter your chatId before activating."
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "",
+        "text": "={{ ('YoutubeAI Short Ready (no contact sheet)\nJob: ' + $json.job_id + '\nTitle: ' + ($json.publish_summary?.title || 'Untitled') + '\nTitle Score: ' + ($json.quality?.title_score ?? 'n/a') + '/100 | Hook: ' + ($json.quality?.hook_verdict ?? 'n/a') + ' (' + ($json.quality?.hook_band || 'n/a') + ')\nFile: ' + ($json.render_path || '') + '\n\n' + ($json.publish_summary?.description || '')).slice(0, 4096) }}",
+        "additionalFields": {
+          "disable_web_page_preview": true
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1808,
+        208
+      ],
+      "id": "4e14f12e-3b5b-4227-88a6-7c344a65cd10",
+      "name": "Send Telegram Text Summary",
+      "notes": "Select your Telegram Bot credential and enter your chatId before activating."
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "",
+        "text": "={{ ('YoutubeAI Job Failed\nJob: ' + $json.job_id + '\nStatus: ' + ($json.pipeline_status || $json.status) + '\nError: ' + ($json.pipeline_error || 'Timed out waiting for completion')).slice(0, 4096) }}",
+        "additionalFields": {
+          "disable_web_page_preview": true
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1584,
+        352
+      ],
+      "id": "c7a62583-c73c-4f2d-bd6d-a8b94d90fb11",
+      "name": "Send Telegram Failure Alert",
+      "notes": "Select your Telegram Bot credential and enter your chatId before activating."
+    }
+  ],
+  "connections": {
+    "Job Queued Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Job ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Job ID": {
+      "main": [
+        [
+          {
+            "node": "Wait 15 Seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 15 Seconds": {
+      "main": [
+        [
+          {
+            "node": "Poll Job Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poll Job Status": {
+      "main": [
+        [
+          {
+            "node": "Job Finished?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Job Finished?": {
+      "main": [
+        [
+          {
+            "node": "Render Succeeded?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait 15 Seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render Succeeded?": {
+      "main": [
+        [
+          {
+            "node": "Has Contact Sheet?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Telegram Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Contact Sheet?": {
+      "main": [
+        [
+          {
+            "node": "Fetch Contact Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Telegram Text Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Contact Sheet": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Contact Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {},
+  "tags": []
+}
